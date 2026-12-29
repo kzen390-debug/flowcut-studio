@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>FlowCut Studio — ZIP Extractor, Video Editor & Google Flow Console</title>
+  <title>FlowCut Studio — Liquid Glass ZIP Video Editor &amp; Google Flow</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
@@ -13,36 +13,49 @@
 <body>
   <header class="topbar">
     <div class="brand">
-      <div class="brand-mark">FC</div>
+      <div class="brand-mark" aria-hidden="true">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 4 20 12 6 20 6 4" fill="currentColor"/></svg>
+      </div>
       <div>
         <div class="brand-title">FlowCut Studio</div>
-        <div class="brand-sub">Client-Side ZIP Extractor · NLE Video Editor · Google Flow</div>
+        <div class="brand-sub">ZIP Extractor · Seamless Video Editor · Google Flow</div>
       </div>
     </div>
     <nav class="mode-tabs" role="tablist">
-      <button class="tab-btn active" data-tab="editor" role="tab">1. Extract &amp; Edit Video</button>
-      <button class="tab-btn" data-tab="flow" role="tab">2. Google Flow Studio</button>
+      <button class="tab-btn active" data-tab="editor" role="tab">Extract &amp; Edit</button>
+      <button class="tab-btn" data-tab="flow" role="tab">Google Flow Studio</button>
     </nav>
     <div class="topbar-actions">
-      <a class="btn btn-ghost" href="https://labs.google/fx/tools/flow" target="_blank" rel="noopener noreferrer">Open Google Flow ↗</a>
-      <button class="btn btn-secondary" id="btnExportFFmpeg" title="Download FFmpeg -14 LUFS mastering script">FFmpeg Script</button>
-      <button class="btn btn-primary" id="btnRenderFinal">Render Final Video</button>
+      <a class="btn btn-ghost" href="https://labs.google/fx/tools/flow" target="_blank" rel="noopener noreferrer">
+        <span>Google Flow</span>
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17L17 7"/><path d="M7 7h10v10"/></svg>
+      </a>
+      <button class="btn btn-secondary" id="btnExportFFmpeg" title="Download FFmpeg -14 LUFS mastering script">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+        <span>FFmpeg</span>
+      </button>
+      <button class="btn btn-primary" id="btnRenderFinal">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        <span>Export Video</span>
+      </button>
     </div>
   </header>
+
   <main class="workspace" id="tab-editor">
+    <!-- LEFT: ZIP EXTRACTOR & MEDIA POOL -->
     <aside class="panel media-panel">
       <div class="panel-header">
-        <h2>ZIP &amp; Media Pool</h2>
+        <h2>Media Library</h2>
         <span class="badge" id="mediaCountBadge">0 files</span>
       </div>
       <div class="dropzone" id="dropzone">
         <input type="file" id="fileInput" multiple accept=".zip,video/*,audio/*,image/*,.srt,.txt,.json" hidden />
-        <div class="dropzone-icon">📦</div>
-        <div class="dropzone-title">Drop ZIP or Media Files Here</div>
-        <div class="dropzone-hint">Handles large .zip archives (100 MB+) 100% locally in your browser — no upload limit.</div>
-        <div class="dropzone-actions">
-          <button class="btn btn-primary btn-sm" id="btnBrowseFiles" type="button">Select ZIP / Files</button>
+        <div class="dropzone-icon-wrap" aria-hidden="true">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
         </div>
+        <div class="dropzone-title">Import ZIP or Media</div>
+        <div class="dropzone-hint">Extracts locally with zero size limit and immediately autoplays your complete video.</div>
+        <button class="btn btn-primary btn-sm" id="btnBrowseFiles" type="button">Choose ZIP or Files</button>
       </div>
       <div class="progress-wrap hidden" id="zipProgressWrap">
         <div class="progress-label">
@@ -57,24 +70,26 @@
           <button class="pill" data-filter="video">Video</button>
           <button class="pill" data-filter="audio">Audio</button>
           <button class="pill" data-filter="image">Images</button>
-          <button class="pill" data-filter="other">Scripts</button>
+          <button class="pill" data-filter="other">Docs</button>
         </div>
         <div class="media-quick-actions">
-          <button class="btn btn-accent btn-xs" id="btnAutoBuild">⚡ Auto-Build Timeline</button>
+          <button class="btn btn-accent btn-xs" id="btnAutoBuild">Rebuild &amp; Play All</button>
           <button class="btn btn-ghost btn-xs" id="btnSplitZip">Split &lt;40MB ZIPs</button>
         </div>
       </div>
       <div class="media-list" id="mediaList">
-        <div class="empty-state">Drop your <code>LAST SIGNAL (4_00) (1).zip</code> or any video clips to extract and start editing immediately.</div>
+        <div class="empty-state">No media imported yet. Select or drop a ZIP archive or video clips above.</div>
       </div>
     </aside>
+
+    <!-- CENTER: APPLE VISIONOS MEDIA PLAYER + TIMELINE -->
     <section class="center-stage">
-      <div class="panel monitor-panel">
+      <div class="panel monitor-panel" id="monitorContainer">
         <div class="panel-header">
           <div class="monitor-meta">
-            <h2>Program Monitor</h2>
-            <select id="aspectSelect" class="select-sm">
-              <option value="16:9">16:9 Cinema (1280×720)</option>
+            <h2>Cinema Player</h2>
+            <select id="aspectSelect" class="select-sm" aria-label="Aspect ratio">
+              <option value="16:9">16:9 HD (1280×720)</option>
               <option value="16:9-1080">16:9 Full HD (1920×1080)</option>
               <option value="9:16">9:16 Vertical (720×1280)</option>
               <option value="9:16-1080">9:16 Full HD (1080×1920)</option>
@@ -82,35 +97,88 @@
             </select>
           </div>
           <div class="monitor-tools">
-            <button class="btn btn-ghost btn-xs" id="btnGrabFrame">📸 Grab Frame for Flow</button>
-            <span class="timecode" id="timecodeDisplay">00:00.00 / 00:00.00</span>
+            <span class="now-playing-pill hidden" id="nowPlayingPill"></span>
+            <button class="btn btn-ghost btn-xs" id="btnGrabFrame" title="Save current frame as PNG for Google Flow">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+              <span>Grab Frame</span>
+            </button>
           </div>
         </div>
-        <div class="canvas-stage">
+
+        <div class="canvas-stage" id="canvasStage">
           <canvas id="previewCanvas" width="1280" height="720"></canvas>
+
+          <!-- Empty Stage CTA Overlay (disappears once media loads) -->
+          <div class="stage-idle-overlay" id="stageIdleOverlay">
+            <button class="stage-idle-btn" id="btnStageImport" type="button">
+              <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 4 20 12 6 20 6 4" fill="currentColor"/></svg>
+              <span>Drop or Select a ZIP to Watch &amp; Edit</span>
+            </button>
+          </div>
+
+          <!-- Render Progress Modal -->
           <div class="render-overlay hidden" id="renderOverlay">
             <div class="render-card">
-              <div class="render-title">Rendering Complete Final Video…</div>
+              <div class="render-title">Exporting Final Video</div>
               <div class="render-sub" id="renderStatusText">Encoding frames &amp; audio…</div>
               <div class="progress-bar"><div class="progress-fill" id="renderProgressFill"></div></div>
               <div class="render-pct" id="renderPctText">0%</div>
-              <button class="btn btn-danger btn-sm" id="btnCancelRender">Cancel Render</button>
+              <button class="btn btn-danger btn-sm" id="btnCancelRender" type="button">Cancel Export</button>
             </div>
           </div>
         </div>
-        <div class="transport-bar">
-          <div class="transport-buttons">
-            <button class="icon-btn" id="btnJumpStart" title="Jump to Start">⏮</button>
-            <button class="icon-btn play-btn" id="btnPlayPause" title="Play / Pause (Space)">▶</button>
-            <button class="icon-btn" id="btnStop" title="Stop">⏹</button>
+
+        <!-- APPLE LIQUID GLASS MEDIA PLAYER HUD -->
+        <div class="player-hud">
+          <div class="scrub-row">
+            <span class="timecode" id="timeCurrentDisplay">00:00</span>
+            <div class="scrub-track-wrap">
+              <div class="scrub-ticks" id="scrubTicks"></div>
+              <input type="range" id="timelineScrubber" min="0" max="1000" value="0" class="apple-scrubber" aria-label="Seek timeline" />
+            </div>
+            <span class="timecode muted-tc" id="timeTotalDisplay">00:00</span>
           </div>
-          <input type="range" id="timelineScrubber" min="0" max="1000" value="0" class="scrubber" />
-          <div class="transport-right">
-            <label class="mini-label">Vol</label>
-            <input type="range" id="masterVolume" min="0" max="1" step="0.05" value="1" class="vol-slider" />
+          <div class="controls-row">
+            <div class="controls-left">
+              <button class="player-icon-btn" id="btnMute" title="Mute / Unmute" aria-label="Mute">
+                <svg id="iconVolOn" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+                <svg id="iconVolOff" class="hidden" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>
+              </button>
+              <input type="range" id="masterVolume" min="0" max="1" step="0.05" value="1" class="vol-slider" aria-label="Volume" />
+            </div>
+
+            <div class="controls-center">
+              <button class="player-icon-btn" id="btnPrevClip" title="Previous Clip" aria-label="Previous Clip">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg>
+              </button>
+              <button class="player-icon-btn" id="btnSkipBack" title="Back 5s" aria-label="Skip back 5 seconds">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
+              </button>
+              <button class="player-play-btn" id="btnPlayPause" title="Play / Pause (Space)" aria-label="Play or Pause">
+                <svg id="iconPlay" width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><polygon points="7 4 20 12 7 20 7 4"/></svg>
+                <svg id="iconPause" class="hidden" width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
+              </button>
+              <button class="player-icon-btn" id="btnSkipFwd" title="Forward 5s" aria-label="Skip forward 5 seconds">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
+              </button>
+              <button class="player-icon-btn" id="btnNextClip" title="Next Clip" aria-label="Next Clip">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M16 6h2v12h-2zM6 18l8.5-6L6 6z"/></svg>
+              </button>
+            </div>
+
+            <div class="controls-right">
+              <button class="player-icon-btn" id="btnLoop" title="Toggle Loop" aria-label="Loop playback">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+              </button>
+              <button class="player-icon-btn" id="btnFullscreen" title="Fullscreen" aria-label="Fullscreen">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+              </button>
+            </div>
           </div>
         </div>
       </div>
+
+      <!-- MULTI-TRACK TIMELINE -->
       <div class="panel timeline-panel">
         <div class="panel-header">
           <div class="monitor-meta">
@@ -118,37 +186,39 @@
             <span class="badge" id="timelineSummaryBadge">0 clips · 0.0s</span>
           </div>
           <div class="timeline-actions">
-            <button class="btn btn-ghost btn-xs" id="btnAddTitle">+ Add Text / Caption</button>
-            <button class="btn btn-ghost btn-xs" id="btnClearTimeline">Clear Timeline</button>
+            <button class="btn btn-ghost btn-xs" id="btnAddTitle">Add Title</button>
+            <button class="btn btn-ghost btn-xs" id="btnClearTimeline">Clear</button>
           </div>
         </div>
         <div class="tracks-container">
           <div class="track-row">
-            <div class="track-label"><span class="track-tag v1">V1</span><span>Video / Stills</span></div>
-            <div class="track-lane" id="videoTrackLane"><div class="track-placeholder">Click "+ Video Track" or "⚡ Auto-Build Timeline"</div></div>
+            <div class="track-label"><span class="track-tag v1">V1</span><span>Video</span></div>
+            <div class="track-lane" id="videoTrackLane"><div class="track-empty-msg">Clips appear here automatically after extraction</div></div>
           </div>
           <div class="track-row">
-            <div class="track-label"><span class="track-tag a1">A1</span><span>Music / VO</span></div>
-            <div class="track-lane" id="audioTrackLane"><div class="track-placeholder">Optional background score or voiceover track</div></div>
+            <div class="track-label"><span class="track-tag a1">A1</span><span>Audio</span></div>
+            <div class="track-lane" id="audioTrackLane"><div class="track-empty-msg">Audio tracks appear here automatically</div></div>
           </div>
           <div class="track-row">
-            <div class="track-label"><span class="track-tag t1">T1</span><span>Titles / Captions</span></div>
-            <div class="track-lane" id="textTrackLane"><div class="track-placeholder">Add crisp post-production titles (Google Flow Typography Stop Rule)</div></div>
+            <div class="track-label"><span class="track-tag t1">T1</span><span>Titles</span></div>
+            <div class="track-lane" id="textTrackLane"><div class="track-empty-msg">Post-production captions and titles</div></div>
           </div>
         </div>
       </div>
     </section>
+
+    <!-- RIGHT: INSPECTOR & LOOK -->
     <aside class="panel inspector-panel">
-      <div class="panel-header"><h2>Inspector &amp; Look</h2></div>
+      <div class="panel-header"><h2>Inspector</h2></div>
       <div class="inspector-tabs">
-        <button class="subtab active" data-subtab="clip">Clip / Audio</button>
-        <button class="subtab" data-subtab="grade">Color Grade</button>
-        <button class="subtab" data-subtab="text">Text / Captions</button>
+        <button class="subtab active" data-subtab="clip">Clip</button>
+        <button class="subtab" data-subtab="grade">Color</button>
+        <button class="subtab" data-subtab="text">Titles</button>
       </div>
       <div class="inspector-body" id="subtab-clip">
-        <div id="clipInspectorEmpty" class="empty-state">Select a video or audio clip on the timeline to adjust trim, speed, volume, and transitions.</div>
+        <div id="clipInspectorEmpty" class="empty-state">Select any clip on the timeline to trim, change speed, adjust audio, or set transitions.</div>
         <div id="videoInspectorForm" class="hidden">
-          <div class="insp-title" id="inspClipName">Clip Name</div>
+          <div class="insp-title" id="inspClipName"></div>
           <div class="field-grid">
             <label>Trim In (s)<input type="number" id="inspTrimIn" min="0" step="0.1" /></label>
             <label>Trim Out (s)<input type="number" id="inspTrimOut" min="0.1" step="0.1" /></label>
@@ -161,36 +231,41 @@
                 <option value="1.5">1.5×</option><option value="2">2.0× Fast</option>
               </select>
             </label>
-            <label>Fit Mode
+            <label>Framing
               <select id="inspFit"><option value="cover">Fill / Cover</option><option value="contain">Letterbox / Fit</option></select>
             </label>
           </div>
           <label class="field-row">Clip Volume (<span id="inspVolLabel">100%</span>)<input type="range" id="inspVolume" min="0" max="1.5" step="0.05" value="1" /></label>
           <label class="field-row">Transition Out
             <select id="inspTransition">
-              <option value="cut">Hard Cut</option><option value="fade">Fade to Black (0.5s)</option><option value="crossfade">Crossfade Dissolve (0.5s)</option>
+              <option value="cut">Seamless Cut</option>
+              <option value="crossfade">Smooth Crossfade (0.5s)</option>
+              <option value="fade">Fade to Black (0.5s)</option>
             </select>
           </label>
           <div class="insp-actions">
-            <button class="btn btn-secondary btn-sm" id="btnGrabClipLastFrame">📸 Grab Last Frame (Flow)</button>
+            <button class="btn btn-secondary btn-sm" id="btnGrabClipLastFrame">Grab Last Frame (Flow)</button>
             <button class="btn btn-danger btn-sm" id="btnDeleteSelectedClip">Remove Clip</button>
           </div>
         </div>
         <div id="audioInspectorForm" class="hidden">
-          <div class="insp-title" id="inspAudioName">Audio Track</div>
+          <div class="insp-title" id="inspAudioName"></div>
           <div class="field-grid">
             <label>Start Offset (s)<input type="number" id="inspAudioOffset" min="0" step="0.1" value="0" /></label>
-            <label>Volume (<span id="inspAudioVolLabel">80%</span>)<input type="range" id="inspAudioVol" min="0" max="1.5" step="0.05" value="0.8" /></label>
+            <label>Volume (<span id="inspAudioVolLabel">85%</span>)<input type="range" id="inspAudioVol" min="0" max="1.5" step="0.05" value="0.85" /></label>
           </div>
           <label class="checkbox-row"><input type="checkbox" id="inspAudioDuck" checked /><span>Auto-duck music (-8 dB) under dialogue</span></label>
           <div class="insp-actions"><button class="btn btn-danger btn-sm" id="btnDeleteSelectedAudio">Remove Audio</button></div>
         </div>
       </div>
       <div class="inspector-body hidden" id="subtab-grade">
-        <label class="field-row">Cinema Look Preset
+        <label class="field-row">Look Preset
           <select id="gradePreset">
-            <option value="neutral">Neutral (Raw)</option><option value="noir35">Noir 35mm (Bleach Bypass)</option>
-            <option value="tealorange">Teal &amp; Orange Cinema</option><option value="warmfilm">Warm Kodak 35mm</option><option value="highcontrast">High Contrast Drama</option>
+            <option value="neutral">Neutral (Original)</option>
+            <option value="noir35">Noir 35mm</option>
+            <option value="tealorange">Teal &amp; Orange</option>
+            <option value="warmfilm">Warm Kodak 35mm</option>
+            <option value="highcontrast">High Contrast</option>
           </select>
         </label>
         <label class="field-row">Brightness (<span id="valBrightness">100%</span>)<input type="range" id="gradeBrightness" min="50" max="150" value="100" /></label>
@@ -201,7 +276,7 @@
         <button class="btn btn-ghost btn-sm" id="btnResetGrade">Reset Grade</button>
       </div>
       <div class="inspector-body hidden" id="subtab-text">
-        <label>Text Content<input type="text" id="textInputContent" placeholder="e.g. LAST SIGNAL — ACT I" /></label>
+        <label>Title / Caption Text<input type="text" id="textInputContent" placeholder="Enter title or subtitle…" /></label>
         <div class="field-grid">
           <label>Start (s)<input type="number" id="textInputStart" min="0" step="0.1" value="0" /></label>
           <label>End (s)<input type="number" id="textInputEnd" min="0.2" step="0.1" value="4" /></label>
@@ -212,19 +287,20 @@
         </div>
         <div class="field-grid">
           <label>Text Color<input type="color" id="textInputColor" value="#ffffff" /></label>
-          <label class="checkbox-row" style="margin-top:20px;"><input type="checkbox" id="textInputBg" checked /><span>Dark Pill BG</span></label>
+          <label class="checkbox-row" style="margin-top:20px;"><input type="checkbox" id="textInputBg" checked /><span>Glass Pill BG</span></label>
         </div>
-        <button class="btn btn-primary btn-sm" id="btnSaveTextOverlay" style="width:100%;margin-top:6px;">+ Add Overlay to Timeline</button>
+        <button class="btn btn-primary btn-sm" id="btnSaveTextOverlay" style="width:100%;margin-top:6px;">Add to Timeline</button>
         <div class="text-overlay-list" id="textOverlayList"></div>
       </div>
     </aside>
   </main>
+
   <main class="flow-workspace hidden" id="tab-flow">
     <section class="flow-grid">
       <div class="panel flow-card">
         <div class="panel-header">
           <h2>CINE-LOCK Continuity Bible</h2>
-          <a class="btn btn-primary btn-xs" href="https://labs.google/fx/tools/flow" target="_blank" rel="noopener noreferrer">Launch Google Flow ↗</a>
+          <a class="btn btn-primary btn-xs" href="https://labs.google/fx/tools/flow" target="_blank" rel="noopener noreferrer">Launch Google Flow</a>
         </div>
         <div class="flow-form">
           <div class="field-grid">
@@ -253,7 +329,7 @@
             <div class="credit-stats" id="flowCreditStats">0 shots · 0s total · 0 cr (1 pass)</div>
           </div>
           <div class="api-box">
-            <label>Optional Gemini API Key (Local browser only — AI Prompt Polish)<input type="password" id="geminiApiKey" placeholder="AIza... (optional, stored in localStorage)" /></label>
+            <label>Optional Gemini API Key (Local browser only — AI Prompt Polish)<input type="password" id="geminiApiKey" placeholder="Paste Gemini API key (optional)" /></label>
           </div>
         </div>
       </div>
@@ -291,7 +367,7 @@
           </div>
           <label>Single Main Action<input type="text" id="shotAction" value="@Mara raises the chipped brass radio toward the rain-streaked window, thumb hovering over the cracked transmit button." /></label>
           <div class="field-grid">
-            <label>Dialogue (1 speaker max) <span class="word-meter" id="dialogueMeter">0 words</span><input type="text" id="shotDialogue" placeholder="She says in a low, weary voice: If anyone hears this, stay off the ridge." /></label>
+            <label>Dialogue (1 speaker max) <span class="word-meter" id="dialogueMeter">0 words</span><input type="text" id="shotDialogue" placeholder="She says in a low voice: If anyone hears this, stay off the ridge." /></label>
             <label>Foreground SFX &amp; Ambient<input type="text" id="shotSfx" value="SFX: static crackle and wet coat rustle. Ambient noise: steady rain tapping glass, distant hum." /></label>
           </div>
           <div class="linter-banner hidden" id="promptLinter"></div>
@@ -299,9 +375,9 @@
             <div class="prompt-preview-header">
               <span>Compiled Google Flow Prompt</span>
               <div class="timeline-actions">
-                <button class="btn btn-ghost btn-xs" id="btnAiPolishPrompt">✨ AI Polish (Gemini)</button>
+                <button class="btn btn-ghost btn-xs" id="btnAiPolishPrompt">AI Polish</button>
                 <button class="btn btn-secondary btn-xs" id="btnCopyPrompt">Copy Prompt</button>
-                <button class="btn btn-primary btn-xs" id="btnAddShotToList">+ Add to Shot List</button>
+                <button class="btn btn-primary btn-xs" id="btnAddShotToList">Add Shot</button>
               </div>
             </div>
             <textarea id="compiledPrompt" rows="4" readonly></textarea>
@@ -311,6 +387,7 @@
       </div>
     </section>
   </main>
+
   <div class="toast" id="toast"></div>
   <script src="app.js"></script>
 </body>
