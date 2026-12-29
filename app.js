@@ -1,4 +1,4 @@
-/* FlowCut Studio — Client-Side ZIP Extractor, Auto-Play Multi-Track Video Editor & Google Flow Console */
+/* FlowCut Studio — Seamless Multi-Clip Preloaded Video Engine, ZIP Extractor & Google Flow Console */
 const state = {
   media: [],
   filter: 'all',
@@ -10,6 +10,8 @@ const state = {
   aspect: '16:9',
   grade: { preset: 'neutral', brightness: 100, contrast: 100, saturation: 100, vignette: 0, grain: 0 },
   isPlaying: false,
+  isLooping: false,
+  isMuted: false,
   isRendering: false,
   cancelRenderFlag: false,
   currentTime: 0,
@@ -35,27 +37,30 @@ const GRADE_PRESETS = {
 
 const BANNED_FLOW_WORDS = ['cinematic', 'epic', 'movie-quality', 'stunning', 'perfect', '4k', 'hd', 'premium-feel', 'photorealistic'];
 
-let videoElA = document.createElement('video');
-videoElA.playsInline = true;
-videoElA.preload = 'auto';
-videoElA.crossOrigin = 'anonymous';
-
-let videoElNext = document.createElement('video');
-videoElNext.playsInline = true;
-videoElNext.preload = 'auto';
-videoElNext.muted = true;
-videoElNext.crossOrigin = 'anonymous';
-
+// Per-clip preloaded video pool (eliminates src-swap black flashes!)
+const videoPool = new Map(); // clip.id -> HTMLVideoElement
 const imgCache = new Map();
 const audioElements = new Map();
 let sharedAudioCtx = null;
 let sharedAudioDest = null;
 let rafId = null;
 let lastTick = 0;
+let activePlayingClipId = null;
+
+// Last valid frame buffer (never flash black while seeking)
+const lastFrameCanvas = document.createElement('canvas');
+lastFrameCanvas.width = 1280;
+lastFrameCanvas.height = 720;
+const lastFrameCtx = lastFrameCanvas.getContext('2d');
+let hasValidLastFrame = false;
 
 const $ = (id) => document.getElementById(id);
 const canvas = $('previewCanvas');
 const ctx = canvas.getContext('2d');
+
+const SVG_LEFT = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>';
+const SVG_RIGHT = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>';
+const SVG_X = '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
 
 function uid() { return Math.random().toString(36).slice(2, 10); }
 function fmtSize(bytes) {
@@ -63,19 +68,18 @@ function fmtSize(bytes) {
   if (bytes < 1048576) return (bytes / 1024).toFixed(1) + ' KB';
   return (bytes / 1048576).toFixed(1) + ' MB';
 }
-function fmtTime(sec) {
+function fmtClock(sec) {
   if (!isFinite(sec) || sec < 0) sec = 0;
   const m = Math.floor(sec / 60);
   const s = Math.floor(sec % 60);
-  const f = Math.floor((sec % 1) * 100);
-  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(f).padStart(2, '0')}`;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 function showToast(msg) {
   const el = $('toast');
   el.textContent = msg;
   el.classList.add('show');
   clearTimeout(showToast._t);
-  showToast._t = setTimeout(() => el.classList.remove('show'), 3200);
+  showToast._t = setTimeout(() => el.classList.remove('show'), 3000);
 }
 function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -105,6 +109,61 @@ function downloadBlob(blob, filename) {
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
 
+/* ==================== PRELOADED VIDEO POOL ==================== */
+function getOrCreateClipVideo(clip) {
+  let vid = videoPool.get(clip.id);
+  if (vid) return vid;
+  const media = state.media.find((m) => m.id === clip.mediaId);
+  if (!media || media.type !== 'video') return null;
+  vid = document.createElement('video');
+  vid.src = media.url;
+  vid.preload = 'auto';
+  vid.playsInline = true;
+  vid.crossOrigin = 'anonymous';
+  vid.muted = false;
+  vid.addEventListener('loadeddata', () => {
+    if (!state.isPlaying && Math.abs(vid.currentTime - clip.trimIn) > 0.05) {
+      try { vid.currentTime = clip.trimIn; } catch {}
+    }
+    if (!state.isPlaying && state.videoTrack[0]?.id === clip.id && state.currentTime < 0.05) {
+      renderCurrentFrame(0, false);
+    }
+  }, { once: true });
+  vid.load();
+  videoPool.set(clip.id, vid);
+  return vid;
+}
+
+function disposeUnusedVideos() {
+  const validIds = new Set(state.videoTrack.map((c) => c.id));
+  for (const [id, vid] of videoPool.entries()) {
+    if (!validIds.has(id)) {
+      vid.pause();
+      vid.removeAttribute('src');
+      vid.load();
+      videoPool.delete(id);
+    }
+  }
+}
+
+function pauseAllClipVideos(exceptIds = []) {
+  const keep = new Set(exceptIds);
+  for (const [id, vid] of videoPool.entries()) {
+    if (!keep.has(id) && !vid.paused) vid.pause();
+  }
+}
+
+function prewarmClip(clip) {
+  if (!clip || clip.type !== 'video') return;
+  const vid = getOrCreateClipVideo(clip);
+  if (!vid) return;
+  if (vid.readyState < 2) vid.load();
+  if (vid.paused && Math.abs(vid.currentTime - clip.trimIn) > 0.15) {
+    try { vid.currentTime = clip.trimIn; } catch {}
+  }
+}
+
+/* ==================== MEDIA PROBING & ZIP EXTRACTION ==================== */
 async function probeMediaMeta(type, url) {
   if (type === 'video') {
     return new Promise((resolve) => {
@@ -151,9 +210,8 @@ async function handleFiles(fileList) {
   state.media.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
   renderMediaBin();
   updateStats();
-  // Automatically assemble the entire video and start seamless autoplay immediately!
   if (extractedAny && state.media.some((m) => m.type === 'video' || m.type === 'image' || m.type === 'audio')) {
-    autoBuildTimeline(true);
+    await autoBuildTimeline(true);
   }
 }
 
@@ -188,7 +246,7 @@ async function extractZipFile(zipFile) {
     showToast(`ZIP extraction failed: ${err.message}`);
     return 0;
   } finally {
-    setTimeout(() => wrap.classList.add('hidden'), 1000);
+    setTimeout(() => wrap.classList.add('hidden'), 900);
   }
 }
 
@@ -200,7 +258,7 @@ async function ingestSingleBlob(name, blob) {
 }
 
 async function splitIntoSmallZips() {
-  if (!state.media.length) return showToast('Extract or add files first.');
+  if (!state.media.length) return showToast('Import a ZIP or files first.');
   if (typeof JSZip === 'undefined') return showToast('JSZip unavailable.');
   const MAX_CHUNK = 38 * 1024 * 1024;
   const chunks = [[]];
@@ -212,14 +270,14 @@ async function splitIntoSmallZips() {
     chunks[chunks.length - 1].push(m);
     currentBytes += m.size;
   }
-  showToast(`Creating ${chunks.length} split ZIP file(s) (<40 MB each)…`);
+  showToast(`Creating ${chunks.length} split ZIP file(s)…`);
   for (let i = 0; i < chunks.length; i++) {
     const z = new JSZip();
     for (const m of chunks[i]) z.file(m.name, m.blob);
     const out = await z.generateAsync({ type: 'blob', compression: 'STORE' });
     downloadBlob(out, `split_part_${i + 1}_of_${chunks.length}.zip`);
   }
-  showToast(`Downloaded ${chunks.length} split ZIP part(s)!`);
+  showToast(`Downloaded ${chunks.length} split ZIP part(s).`);
 }
 
 function renderMediaBin() {
@@ -227,7 +285,7 @@ function renderMediaBin() {
   $('mediaCountBadge').textContent = `${state.media.length} files`;
   const filtered = state.media.filter((m) => state.filter === 'all' || m.type === state.filter);
   if (!filtered.length) {
-    list.innerHTML = `<div class="empty-state">No ${state.filter === 'all' ? '' : state.filter + ' '}files loaded yet.</div>`;
+    list.innerHTML = `<div class="empty-state">No ${state.filter === 'all' ? '' : state.filter + ' '}media loaded.</div>`;
     return;
   }
   list.innerHTML = '';
@@ -242,9 +300,9 @@ function renderMediaBin() {
       </div>
       <div class="media-meta">${fmtSize(item.size)}${durStr}</div>
       <div class="media-item-actions">
-        ${item.type === 'video' || item.type === 'image' ? '<button class="btn btn-primary btn-xs" data-act="addV">+ Video</button>' : ''}
-        ${item.type === 'audio' ? '<button class="btn btn-accent btn-xs" data-act="addA">+ Audio</button>' : ''}
-        <button class="btn btn-ghost btn-xs" data-act="dl">Download</button>
+        ${item.type === 'video' || item.type === 'image' ? '<button class="btn btn-primary btn-xs" data-act="addV">Add to Video</button>' : ''}
+        ${item.type === 'audio' ? '<button class="btn btn-accent btn-xs" data-act="addA">Add to Audio</button>' : ''}
+        <button class="btn btn-ghost btn-xs" data-act="dl">Save</button>
       </div>
     `;
     div.querySelector('[data-act="addV"]')?.addEventListener('click', () => addMediaToVideoTrack(item));
@@ -254,6 +312,7 @@ function renderMediaBin() {
   }
 }
 
+/* ==================== TIMELINE MANAGEMENT ==================== */
 function addMediaToVideoTrack(media, silent = false) {
   const clip = {
     id: uid(), mediaId: media.id, name: media.name, type: media.type,
@@ -261,10 +320,12 @@ function addMediaToVideoTrack(media, silent = false) {
     speed: 1, volume: 1, transition: 'cut', fit: 'cover',
   };
   state.videoTrack.push(clip);
+  if (clip.type === 'video') getOrCreateClipVideo(clip);
   if (!silent) {
     state.selectedVideoId = clip.id;
     state.selectedAudioId = null;
-    renderTimeline(); renderInspector(); drawFrameAt(state.currentTime);
+    updateIdleOverlay();
+    renderTimeline(); renderInspector(); renderCurrentFrame(state.currentTime, true);
   }
 }
 
@@ -274,11 +335,17 @@ function addMediaToAudioTrack(media, silent = false) {
   if (!silent) {
     state.selectedAudioId = track.id;
     state.selectedVideoId = null;
+    updateIdleOverlay();
     renderTimeline(); renderInspector();
   }
 }
 
-function autoBuildTimeline(shouldAutoplay = false) {
+function updateIdleOverlay() {
+  const hasAny = state.videoTrack.length > 0 || state.audioTrack.length > 0;
+  $('stageIdleOverlay').classList.toggle('hidden', hasAny);
+}
+
+async function autoBuildTimeline(shouldAutoplay = false) {
   const videos = state.media.filter((m) => m.type === 'video');
   const images = state.media.filter((m) => m.type === 'image');
   const audios = state.media.filter((m) => m.type === 'audio');
@@ -286,26 +353,43 @@ function autoBuildTimeline(shouldAutoplay = false) {
   stopPlayback(true);
   state.videoTrack = [];
   state.audioTrack = [];
+  disposeUnusedVideos();
+  hasValidLastFrame = false;
+
   const visuals = videos.length ? videos : images;
   for (const v of visuals) addMediaToVideoTrack(v, true);
   for (const a of audios) addMediaToAudioTrack(a, true);
-  // Auto-match aspect ratio to first video if portrait
+
   if (visuals.length && visuals[0].height > visuals[0].width && !state.aspect.startsWith('9:16')) {
     $('aspectSelect').value = '9:16';
     setCanvasAspect('9:16');
   }
+
   state.selectedVideoId = state.videoTrack[0]?.id || null;
   state.currentTime = 0;
-  activeVideoMediaId = null;
-  preloadedMediaId = null;
+  updateIdleOverlay();
   renderTimeline();
   renderInspector();
-  drawFrameAt(0);
+
+  // Wait briefly for the first clip's first frame to be decoded before starting playback
+  const firstClip = state.videoTrack[0];
+  if (firstClip && firstClip.type === 'video') {
+    const firstVid = getOrCreateClipVideo(firstClip);
+    if (firstVid && firstVid.readyState < 2) {
+      await new Promise((res) => {
+        const done = () => res();
+        firstVid.addEventListener('loadeddata', done, { once: true });
+        setTimeout(done, 1500);
+      });
+    }
+  }
+  // Prewarm second clip right away so cut 1->2 is instant
+  if (state.videoTrack[1]) prewarmClip(state.videoTrack[1]);
+
+  renderCurrentFrame(0, true);
   if (shouldAutoplay) {
-    showToast(`Auto-assembled ${visuals.length} clip(s) & ${audios.length} audio track(s) — playing whole video!`);
+    showToast(`Playing complete video (${visuals.length} clips · ${fmtClock(getTotalDuration())})`);
     startPlayback();
-  } else {
-    showToast(`Loaded ${visuals.length} visual clip(s) & ${audios.length} audio track(s) in order!`);
   }
 }
 
@@ -315,6 +399,11 @@ function getTotalDuration() {
   const aDur = state.audioTrack.reduce((max, a) => Math.max(max, a.offset + a.duration), 0);
   return Math.max(vDur, aDur, 0);
 }
+function getClipStartTime(index) {
+  let cursor = 0;
+  for (let i = 0; i < index; i++) cursor += getClipEffectiveDuration(state.videoTrack[i]);
+  return cursor;
+}
 function getVideoClipAtTime(t) {
   let cursor = 0;
   for (let i = 0; i < state.videoTrack.length; i++) {
@@ -322,36 +411,55 @@ function getVideoClipAtTime(t) {
     const dur = getClipEffectiveDuration(clip);
     if (t >= cursor && t < cursor + dur) {
       const localT = t - cursor;
-      return { clip, index: i, localT, dur, sourceTime: clip.trimIn + localT * (clip.speed || 1) };
+      return { clip, index: i, start: cursor, localT, dur, sourceTime: clip.trimIn + localT * (clip.speed || 1) };
     }
     cursor += dur;
   }
   return null;
 }
 
+function renderScrubTicks() {
+  const wrap = $('scrubTicks');
+  wrap.innerHTML = '';
+  const total = getTotalDuration();
+  if (total <= 0 || state.videoTrack.length <= 1) return;
+  let cursor = 0;
+  for (let i = 0; i < state.videoTrack.length - 1; i++) {
+    cursor += getClipEffectiveDuration(state.videoTrack[i]);
+    const pct = (cursor / total) * 100;
+    const tick = document.createElement('div');
+    tick.className = 'scrub-tick';
+    tick.style.left = `${pct}%`;
+    wrap.appendChild(tick);
+  }
+}
+
 function renderTimeline() {
   const vLane = $('videoTrackLane'), aLane = $('audioTrackLane'), tLane = $('textTrackLane');
   if (!state.videoTrack.length) {
-    vLane.innerHTML = '<div class="track-placeholder">Drop a ZIP or clips — your full video auto-builds &amp; plays immediately</div>';
+    vLane.innerHTML = '<div class="track-empty-msg">Clips appear here automatically after extraction</div>';
   } else {
     vLane.innerHTML = '';
     state.videoTrack.forEach((clip, idx) => {
       const el = document.createElement('div');
-      el.className = `clip-block ${state.selectedVideoId === clip.id ? 'selected' : ''}`;
+      const isPlayingNow = activePlayingClipId === clip.id && state.isPlaying;
+      el.className = `clip-block ${state.selectedVideoId === clip.id ? 'selected' : ''} ${isPlayingNow ? 'playing-now' : ''}`;
+      el.dataset.clipId = clip.id;
       el.innerHTML = `
         <div class="clip-block-title" title="${escapeHtml(clip.name)}">${idx + 1}. ${escapeHtml(clip.name)}</div>
         <div class="clip-block-sub">
-          <span>${getClipEffectiveDuration(clip).toFixed(1)}s · ${clip.speed}× · ${clip.transition}</span>
+          <span>${getClipEffectiveDuration(clip).toFixed(1)}s · ${clip.transition}</span>
           <span class="clip-block-btns">
-            <button class="clip-mini-btn" data-mv="-1">←</button>
-            <button class="clip-mini-btn" data-mv="1">→</button>
-            <button class="clip-mini-btn" data-rm="1">×</button>
+            <button class="clip-mini-btn" data-mv="-1" title="Move Left">${SVG_LEFT}</button>
+            <button class="clip-mini-btn" data-mv="1" title="Move Right">${SVG_RIGHT}</button>
+            <button class="clip-mini-btn" data-rm="1" title="Remove">${SVG_X}</button>
           </span>
         </div>
       `;
       el.addEventListener('click', (e) => {
-        if (e.target.dataset.mv) {
-          const targetIdx = idx + Number(e.target.dataset.mv);
+        const mvBtn = e.target.closest('[data-mv]');
+        if (mvBtn) {
+          const targetIdx = idx + Number(mvBtn.dataset.mv);
           if (targetIdx >= 0 && targetIdx < state.videoTrack.length) {
             const [moved] = state.videoTrack.splice(idx, 1);
             state.videoTrack.splice(targetIdx, 0, moved);
@@ -359,23 +467,23 @@ function renderTimeline() {
           }
           return;
         }
-        if (e.target.dataset.rm) {
+        const rmBtn = e.target.closest('[data-rm]');
+        if (rmBtn) {
           state.videoTrack.splice(idx, 1);
           if (state.selectedVideoId === clip.id) state.selectedVideoId = null;
+          disposeUnusedVideos();
+          updateIdleOverlay();
           renderTimeline(); renderInspector(); return;
         }
         state.selectedVideoId = clip.id; state.selectedAudioId = null;
         renderTimeline(); renderInspector();
-        let pos = 0;
-        for (let k = 0; k < idx; k++) pos += getClipEffectiveDuration(state.videoTrack[k]);
-        state.currentTime = pos + 0.02;
-        drawFrameAt(state.currentTime);
+        seekTo(getClipStartTime(idx) + 0.02);
       });
       vLane.appendChild(el);
     });
   }
   if (!state.audioTrack.length) {
-    aLane.innerHTML = '<div class="track-placeholder">Extracted music or voiceover tracks appear here automatically</div>';
+    aLane.innerHTML = '<div class="track-empty-msg">Audio tracks appear here automatically</div>';
   } else {
     aLane.innerHTML = '';
     state.audioTrack.forEach((tr, idx) => {
@@ -383,12 +491,13 @@ function renderTimeline() {
       el.className = `clip-block audio-block ${state.selectedAudioId === tr.id ? 'selected' : ''}`;
       el.innerHTML = `
         <div class="clip-block-title">${escapeHtml(tr.name)}</div>
-        <div class="clip-block-sub"><span>@${tr.offset.toFixed(1)}s · ${Math.round(tr.volume * 100)}%</span><button class="clip-mini-btn" data-rm="1">×</button></div>
+        <div class="clip-block-sub"><span>@${tr.offset.toFixed(1)}s · ${Math.round(tr.volume * 100)}%</span><button class="clip-mini-btn" data-rm="1">${SVG_X}</button></div>
       `;
       el.addEventListener('click', (e) => {
-        if (e.target.dataset.rm) {
+        if (e.target.closest('[data-rm]')) {
           state.audioTrack.splice(idx, 1);
           if (state.selectedAudioId === tr.id) state.selectedAudioId = null;
+          updateIdleOverlay();
           renderTimeline(); renderInspector(); return;
         }
         state.selectedAudioId = tr.id; state.selectedVideoId = null;
@@ -398,7 +507,7 @@ function renderTimeline() {
     });
   }
   if (!state.textTrack.length) {
-    tLane.innerHTML = '<div class="track-placeholder">Add crisp post-production titles (Google Flow Typography Stop Rule)</div>';
+    tLane.innerHTML = '<div class="track-empty-msg">Post-production captions and titles</div>';
   } else {
     tLane.innerHTML = '';
     state.textTrack.forEach((tx, idx) => {
@@ -406,22 +515,40 @@ function renderTimeline() {
       el.className = 'clip-block text-block';
       el.innerHTML = `
         <div class="clip-block-title">${escapeHtml(tx.content)}</div>
-        <div class="clip-block-sub"><span>${tx.start}s–${tx.end}s (${tx.pos})</span><button class="clip-mini-btn" data-rm="1">×</button></div>
+        <div class="clip-block-sub"><span>${tx.start}s–${tx.end}s (${tx.pos})</span><button class="clip-mini-btn" data-rm="1">${SVG_X}</button></div>
       `;
       el.querySelector('[data-rm]').addEventListener('click', () => {
-        state.textTrack.splice(idx, 1); renderTimeline(); renderTextOverlayList(); drawFrameAt(state.currentTime);
+        state.textTrack.splice(idx, 1); renderTimeline(); renderTextOverlayList(); renderCurrentFrame(state.currentTime, false);
       });
       tLane.appendChild(el);
     });
   }
+  renderScrubTicks();
   updateStats();
+}
+
+function updatePlayingHighlight(clip) {
+  const pill = $('nowPlayingPill');
+  if (clip) {
+    pill.classList.remove('hidden');
+    pill.textContent = clip.name;
+  } else {
+    pill.classList.add('hidden');
+  }
+  document.querySelectorAll('#videoTrackLane .clip-block').forEach((node) => {
+    node.classList.toggle('playing-now', Boolean(clip && node.dataset.clipId === clip.id && state.isPlaying));
+  });
 }
 
 function updateStats() {
   const total = getTotalDuration();
   $('timelineSummaryBadge').textContent = `${state.videoTrack.length} clips · ${total.toFixed(1)}s`;
-  $('timecodeDisplay').textContent = `${fmtTime(state.currentTime)} / ${fmtTime(total)}`;
-  $('timelineScrubber').value = total > 0 ? Math.round((state.currentTime / total) * 1000) : 0;
+  $('timeCurrentDisplay').textContent = fmtClock(state.currentTime);
+  $('timeTotalDisplay').textContent = fmtClock(total);
+  const ratio = total > 0 ? Math.min(1, Math.max(0, state.currentTime / total)) : 0;
+  const scrubber = $('timelineScrubber');
+  scrubber.value = Math.round(ratio * 1000);
+  scrubber.style.background = `linear-gradient(90deg, #0a84ff ${ratio * 100}%, rgba(255,255,255,0.18) ${ratio * 100}%)`;
 }
 
 function renderInspector() {
@@ -455,19 +582,24 @@ function renderTextOverlayList() {
   state.textTrack.forEach((tx, idx) => {
     const row = document.createElement('div');
     row.className = 'text-item';
-    row.innerHTML = `<span><strong>${escapeHtml(tx.content)}</strong> (${tx.start}s–${tx.end}s)</span><button class="btn btn-danger btn-xs">×</button>`;
+    row.innerHTML = `<span><strong>${escapeHtml(tx.content)}</strong> (${tx.start}s–${tx.end}s)</span><button class="btn btn-danger btn-xs">${SVG_X}</button>`;
     row.querySelector('button').addEventListener('click', () => {
-      state.textTrack.splice(idx, 1); renderTextOverlayList(); renderTimeline(); drawFrameAt(state.currentTime);
+      state.textTrack.splice(idx, 1); renderTextOverlayList(); renderTimeline(); renderCurrentFrame(state.currentTime, false);
     });
     list.appendChild(row);
   });
 }
 
+/* ==================== SEAMLESS ZERO-BLACK-FLASH RENDER ENGINE ==================== */
 function setCanvasAspect(key) {
   const dim = ASPECTS[key] || ASPECTS['16:9'];
-  state.aspect = key; canvas.width = dim.w; canvas.height = dim.h;
-  drawFrameAt(state.currentTime);
+  state.aspect = key;
+  canvas.width = dim.w; canvas.height = dim.h;
+  lastFrameCanvas.width = dim.w; lastFrameCanvas.height = dim.h;
+  hasValidLastFrame = false;
+  renderCurrentFrame(state.currentTime, false);
 }
+
 function buildFilterString() {
   const g = state.grade;
   let extra = '';
@@ -476,14 +608,17 @@ function buildFilterString() {
   if (g.preset === 'noir35') extra = ' sepia(10%)';
   return `brightness(${g.brightness}%) contrast(${g.contrast}%) saturate(${g.saturation}%)${extra}`;
 }
-function drawMediaToCanvas(source, sw, sh, fit, alpha = 1) {
-  const cw = canvas.width, ch = canvas.height;
-  const scale = fit === 'contain' ? Math.min(cw / sw, ch / sh) : Math.max(cw / sw, ch / sh);
+
+function drawSourceTo(targetCtx, w, h, source, sw, sh, fit, alpha = 1) {
+  const scale = fit === 'contain' ? Math.min(w / sw, h / sh) : Math.max(w / sw, h / sh);
   const dw = sw * scale, dh = sh * scale;
-  ctx.save(); ctx.globalAlpha = alpha; ctx.filter = buildFilterString();
-  ctx.drawImage(source, (cw - dw) / 2, (ch - dh) / 2, dw, dh);
-  ctx.restore();
+  targetCtx.save();
+  targetCtx.globalAlpha = alpha;
+  targetCtx.filter = buildFilterString();
+  targetCtx.drawImage(source, (w - dw) / 2, (h - dh) / 2, dw, dh);
+  targetCtx.restore();
 }
+
 function drawPostEffects(t) {
   const cw = canvas.width, ch = canvas.height;
   if (state.grade.vignette > 0) {
@@ -518,75 +653,121 @@ function drawPostEffects(t) {
   }
 }
 
-let activeVideoMediaId = null;
-let preloadedMediaId = null;
-
-function preloadNextVideoClip(currentIndex) {
-  const nextClip = state.videoTrack[currentIndex + 1];
-  if (!nextClip || nextClip.type !== 'video') return;
-  if (preloadedMediaId === nextClip.mediaId) return;
-  const nextMedia = state.media.find((m) => m.id === nextClip.mediaId);
-  if (!nextMedia) return;
-  preloadedMediaId = nextMedia.id;
-  videoElNext.src = nextMedia.url;
-  videoElNext.currentTime = nextClip.trimIn || 0;
-  videoElNext.load();
+function getEffectiveVolume(clipVol) {
+  return state.isMuted ? 0 : Math.min(1, clipVol * state.masterVolume);
 }
 
-async function drawFrameAt(t) {
-  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+function renderCurrentFrame(t, forceSeek = false) {
   const hit = getVideoClipAtTime(t);
-  if (hit) {
-    preloadNextVideoClip(hit.index);
-    const media = state.media.find((m) => m.id === hit.clip.mediaId);
-    if (media) {
-      let alpha = 1;
-      if (hit.clip.transition === 'fade' || hit.clip.transition === 'crossfade') {
-        const remain = hit.dur - hit.localT;
-        if (remain < 0.5) alpha = Math.max(0, remain / 0.5);
-        if (hit.index > 0 && hit.localT < 0.35) alpha = Math.min(alpha, hit.localT / 0.35);
-      }
-      if (media.type === 'image') {
-        const img = imgCache.get(media.url);
-        if (img) drawMediaToCanvas(img, img.naturalWidth, img.naturalHeight, hit.clip.fit, alpha);
-      } else if (media.type === 'video') {
-        if (activeVideoMediaId !== media.id) {
-          activeVideoMediaId = media.id;
-          videoElA.src = media.url;
-          videoElA.currentTime = Math.min(hit.sourceTime, Math.max(0, (media.duration || 1) - 0.05));
-          if (state.isPlaying) {
-            videoElA.play().catch(() => {
-              videoElA.muted = true;
-              videoElA.play().catch(() => {});
-            });
-          }
-        }
-        videoElA.playbackRate = hit.clip.speed || 1;
-        videoElA.volume = Math.min(1, hit.clip.volume * state.masterVolume);
-        if (!state.isPlaying) {
-          if (Math.abs(videoElA.currentTime - hit.sourceTime) > 0.08) {
-            videoElA.currentTime = Math.min(hit.sourceTime, Math.max(0, (media.duration || 1) - 0.05));
-          }
-        } else {
-          if (Math.abs(videoElA.currentTime - hit.sourceTime) > 0.35) {
-            videoElA.currentTime = Math.min(hit.sourceTime, Math.max(0, (media.duration || 1) - 0.05));
-          }
-          if (videoElA.paused) {
-            videoElA.play().catch(() => {
-              videoElA.muted = true;
-              videoElA.play().catch(() => {});
-            });
-          }
-        }
-        if (videoElA.readyState >= 2) {
-          drawMediaToCanvas(videoElA, videoElA.videoWidth || 1280, videoElA.videoHeight || 720, hit.clip.fit, alpha);
-        }
+  if (!hit) {
+    pauseAllClipVideos([]);
+    if (!hasValidLastFrame) {
+      ctx.fillStyle = '#050609';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
+    updatePlayingHighlight(null);
+    updateStats();
+    return;
+  }
+
+  const { clip, index, localT, dur, sourceTime } = hit;
+  const media = state.media.find((m) => m.id === clip.mediaId);
+  const nextClip = state.videoTrack[index + 1] || null;
+  const remain = dur - localT;
+  const isCrossfading = clip.transition === 'crossfade' && nextClip && remain <= 0.5;
+  const isFadingOut = clip.transition === 'fade' && remain <= 0.5;
+
+  // Keep next clip warm when within 2s of cut
+  if (nextClip && remain < 2.0) prewarmClip(nextClip);
+
+  // Pause any videos not currently active (or crossfading)
+  const keepActive = [clip.id];
+  if (isCrossfading && nextClip) keepActive.push(nextClip.id);
+  pauseAllClipVideos(keepActive);
+
+  if (activePlayingClipId !== clip.id) {
+    activePlayingClipId = clip.id;
+    updatePlayingHighlight(clip);
+    // Fresh clip entry: seek cleanly to exact sourceTime once
+    if (clip.type === 'video') {
+      const v = getOrCreateClipVideo(clip);
+      if (v && Math.abs(v.currentTime - sourceTime) > 0.12) {
+        try { v.currentTime = Math.min(sourceTime, Math.max(0, (media?.duration || 1) - 0.04)); } catch {}
       }
     }
-  } else if (!videoElA.paused) {
-    videoElA.pause();
   }
-  drawPostEffects(t); updateStats();
+
+  let drewFresh = false;
+  const drawClipVisual = (c, m, sTime, alpha, shouldPlay) => {
+    if (!m) return false;
+    if (m.type === 'image') {
+      const img = imgCache.get(m.url);
+      if (img) {
+        drawSourceTo(ctx, canvas.width, canvas.height, img, img.naturalWidth, img.naturalHeight, c.fit, alpha);
+        return true;
+      }
+      return false;
+    }
+    if (m.type === 'video') {
+      const v = getOrCreateClipVideo(c);
+      if (!v) return false;
+      v.playbackRate = c.speed || 1;
+      v.volume = getEffectiveVolume(c.volume);
+      if (forceSeek || (!state.isPlaying && Math.abs(v.currentTime - sTime) > 0.06)) {
+        try { v.currentTime = Math.min(sTime, Math.max(0, (m.duration || 1) - 0.04)); } catch {}
+      } else if (shouldPlay) {
+        if (Math.abs(v.currentTime - sTime) > 0.65) {
+          try { v.currentTime = Math.min(sTime, Math.max(0, (m.duration || 1) - 0.04)); } catch {}
+        }
+        if (v.paused) {
+          v.play().catch(() => {
+            v.muted = true;
+            v.play().catch(() => {});
+          });
+        }
+      }
+      if (v.readyState >= 2 && v.videoWidth > 0) {
+        drawSourceTo(ctx, canvas.width, canvas.height, v, v.videoWidth, v.videoHeight, c.fit, alpha);
+        return true;
+      }
+    }
+    return false;
+  };
+
+  // Paint onto canvas WITHOUT flashing black if frame is still decoding
+  if (isFadingOut) {
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    const alpha = Math.max(0, remain / 0.5);
+    drewFresh = drawClipVisual(clip, media, sourceTime, alpha, state.isPlaying);
+  } else if (isCrossfading && nextClip) {
+    const blend = Math.min(1, Math.max(0, (0.5 - remain) / 0.5));
+    const nextMedia = state.media.find((m) => m.id === nextClip.mediaId);
+    const nextSourceTime = nextClip.trimIn + (0.5 - remain) * (nextClip.speed || 1);
+    const okA = drawClipVisual(clip, media, sourceTime, 1, state.isPlaying);
+    const okB = drawClipVisual(nextClip, nextMedia, nextSourceTime, blend, state.isPlaying);
+    drewFresh = okA || okB;
+  } else {
+    // Only clear canvas if we know we have a ready frame, otherwise hold previous frame!
+    const vReady = media?.type === 'image' || (media?.type === 'video' && (getOrCreateClipVideo(clip)?.readyState || 0) >= 2);
+    if (vReady) {
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      drewFresh = drawClipVisual(clip, media, sourceTime, 1, state.isPlaying);
+    } else {
+      // Trigger play/seek while preserving last valid frame on screen (ZERO BLACK FLASH!)
+      drawClipVisual(clip, media, sourceTime, 1, state.isPlaying);
+      if (hasValidLastFrame) ctx.drawImage(lastFrameCanvas, 0, 0);
+    }
+  }
+
+  if (drewFresh) {
+    lastFrameCtx.drawImage(canvas, 0, 0);
+    hasValidLastFrame = true;
+  }
+
+  drawPostEffects(t);
+  updateStats();
 }
 
 function syncAudioPlayback(t, playing) {
@@ -598,52 +779,104 @@ function syncAudioPlayback(t, playing) {
     let el = audioElements.get(tr.id);
     if (!el) { el = new Audio(media.url); el.crossOrigin = 'anonymous'; audioElements.set(tr.id, el); }
     const localT = t - tr.offset;
-    el.volume = Math.min(1, tr.volume * (tr.duck && videoHasSound ? 0.4 : 1.0) * state.masterVolume);
+    el.volume = getEffectiveVolume(tr.volume * (tr.duck && videoHasSound ? 0.4 : 1.0));
     if (playing && localT >= 0 && localT < tr.duration) {
-      if (Math.abs(el.currentTime - localT) > 0.3) el.currentTime = localT;
+      if (Math.abs(el.currentTime - localT) > 0.45) {
+        try { el.currentTime = localT; } catch {}
+      }
       if (el.paused) el.play().catch(() => {});
-    } else if (!el.paused) el.pause();
+    } else if (!el.paused) {
+      el.pause();
+    }
   }
 }
 
+function updatePlayIcons() {
+  $('iconPlay').classList.toggle('hidden', state.isPlaying);
+  $('iconPause').classList.toggle('hidden', !state.isPlaying);
+}
+
 function startPlayback() {
-  if (!state.videoTrack.length && !state.audioTrack.length) return showToast('Drop a ZIP or clips to play.');
-  if (state.currentTime >= getTotalDuration() - 0.05) state.currentTime = 0;
-  videoElA.muted = false;
-  state.isPlaying = true; $('btnPlayPause').textContent = '⏸'; lastTick = performance.now();
+  if (!state.videoTrack.length && !state.audioTrack.length) return showToast('Import a ZIP or video clips first.');
+  const total = getTotalDuration();
+  if (state.currentTime >= total - 0.05) state.currentTime = 0;
+  for (const vid of videoPool.values()) vid.muted = false;
+  state.isPlaying = true;
+  updatePlayIcons();
+  lastTick = performance.now();
   const loop = (now) => {
     if (!state.isPlaying) return;
-    const dt = Math.min((now - lastTick) / 1000, 0.1); lastTick = now;
+    const dt = Math.min((now - lastTick) / 1000, 0.08);
+    lastTick = now;
     state.currentTime += dt;
-    const total = getTotalDuration();
-    if (state.currentTime >= total) {
-      state.currentTime = total; stopPlayback(false); drawFrameAt(state.currentTime); return;
+    const tot = getTotalDuration();
+    if (state.currentTime >= tot) {
+      if (state.isLooping && !state.isRendering) {
+        state.currentTime = 0;
+        activePlayingClipId = null;
+      } else {
+        state.currentTime = tot;
+        stopPlayback(false);
+        renderCurrentFrame(state.currentTime, false);
+        return;
+      }
     }
-    syncAudioPlayback(state.currentTime, true); drawFrameAt(state.currentTime);
+    syncAudioPlayback(state.currentTime, true);
+    renderCurrentFrame(state.currentTime, false);
     rafId = requestAnimationFrame(loop);
   };
   rafId = requestAnimationFrame(loop);
 }
 
 function stopPlayback(reset = false) {
-  state.isPlaying = false; cancelAnimationFrame(rafId); $('btnPlayPause').textContent = '▶';
-  if (!videoElA.paused) videoElA.pause();
+  state.isPlaying = false;
+  cancelAnimationFrame(rafId);
+  updatePlayIcons();
+  pauseAllClipVideos([]);
   for (const el of audioElements.values()) el.pause();
-  if (reset) { state.currentTime = 0; drawFrameAt(0); }
+  if (reset) {
+    state.currentTime = 0;
+    activePlayingClipId = null;
+    renderCurrentFrame(0, true);
+  } else {
+    updatePlayingHighlight(getVideoClipAtTime(state.currentTime)?.clip || null);
+  }
 }
 
+function seekTo(targetSec) {
+  const total = getTotalDuration();
+  state.currentTime = Math.max(0, Math.min(total, targetSec));
+  activePlayingClipId = null;
+  renderCurrentFrame(state.currentTime, true);
+  if (state.isPlaying) syncAudioPlayback(state.currentTime, true);
+}
+
+function jumpClip(delta) {
+  if (!state.videoTrack.length) return;
+  const hit = getVideoClipAtTime(state.currentTime);
+  const currentIdx = hit ? hit.index : 0;
+  const nextIdx = Math.max(0, Math.min(state.videoTrack.length - 1, currentIdx + delta));
+  seekTo(getClipStartTime(nextIdx) + 0.02);
+}
+
+/* ==================== FINAL VIDEO EXPORTER ==================== */
 function ensureAudioMixGraph() {
   if (!sharedAudioCtx) {
     sharedAudioCtx = new (window.AudioContext || window.webkitAudioContext)();
     sharedAudioDest = sharedAudioCtx.createMediaStreamDestination();
   }
-  try {
-    if (!videoElA._mediaSourceNode) {
-      videoElA._mediaSourceNode = sharedAudioCtx.createMediaElementSource(videoElA);
-      videoElA._mediaSourceNode.connect(sharedAudioDest);
-      videoElA._mediaSourceNode.connect(sharedAudioCtx.destination);
-    }
-  } catch (e) { console.warn('Video audio routing fallback:', e); }
+  for (const clip of state.videoTrack) {
+    if (clip.type !== 'video') continue;
+    const vid = getOrCreateClipVideo(clip);
+    if (!vid) continue;
+    try {
+      if (!vid._mediaSourceNode) {
+        vid._mediaSourceNode = sharedAudioCtx.createMediaElementSource(vid);
+        vid._mediaSourceNode.connect(sharedAudioDest);
+        vid._mediaSourceNode.connect(sharedAudioCtx.destination);
+      }
+    } catch (e) { console.warn('Video audio connect fallback:', e); }
+  }
   for (const tr of state.audioTrack) {
     const media = state.media.find((m) => m.id === tr.mediaId);
     if (!media) continue;
@@ -655,58 +888,67 @@ function ensureAudioMixGraph() {
         el._mediaSourceNode.connect(sharedAudioDest);
         el._mediaSourceNode.connect(sharedAudioCtx.destination);
       }
-    } catch (e) { console.warn('Audio track routing fallback:', e); }
+    } catch (e) { console.warn('Audio track connect fallback:', e); }
   }
 }
 
 async function renderFinalVideo() {
   const total = getTotalDuration();
-  if (total <= 0) return showToast('Drop a ZIP or clips before rendering.');
+  if (total <= 0) return showToast('Import a ZIP or clips before exporting.');
   stopPlayback(true);
   state.isRendering = true; state.cancelRenderFlag = false;
   const overlay = $('renderOverlay'), fill = $('renderProgressFill'), pct = $('renderPctText'), status = $('renderStatusText');
   overlay.classList.remove('hidden');
+
+  // Prewarm all clips at trimIn
+  for (const c of state.videoTrack) prewarmClip(c);
   ensureAudioMixGraph();
   if (sharedAudioCtx.state === 'suspended') await sharedAudioCtx.resume();
+
   const canvasStream = canvas.captureStream(30);
   const combinedStream = new MediaStream([...canvasStream.getVideoTracks(), ...sharedAudioDest.stream.getAudioTracks()]);
   const mimeCandidates = ['video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'];
   const chosenMime = mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) || 'video/webm';
   const ext = chosenMime.includes('mp4') ? 'mp4' : 'webm';
-  status.textContent = `Recording ${canvas.width}×${canvas.height} (${ext.toUpperCase()}) · ${total.toFixed(1)}s…`;
+  status.textContent = `Exporting ${canvas.width}×${canvas.height} (${ext.toUpperCase()}) · ${fmtClock(total)}…`;
+
   const chunks = [];
   const recorder = new MediaRecorder(combinedStream, { mimeType: chosenMime, videoBitsPerSecond: 6_500_000 });
   recorder.ondataavailable = (e) => { if (e.data && e.data.size > 0) chunks.push(e.data); };
   const donePromise = new Promise((resolve) => { recorder.onstop = () => resolve(); });
+
   recorder.start(250);
-  videoElA.muted = false;
-  state.currentTime = 0; state.isPlaying = true;
+  state.currentTime = 0; activePlayingClipId = null; state.isPlaying = true;
   let prev = performance.now();
   await new Promise((resolve) => {
     const step = (now) => {
       if (state.cancelRenderFlag) return resolve();
-      const dt = Math.min((now - prev) / 1000, 0.08); prev = now;
+      const dt = Math.min((now - prev) / 1000, 0.06); prev = now;
       state.currentTime += dt;
       const p = Math.min(100, Math.round((state.currentTime / total) * 100));
       fill.style.width = `${p}%`; pct.textContent = `${p}%`;
       if (state.currentTime >= total) return resolve();
-      syncAudioPlayback(state.currentTime, true); drawFrameAt(state.currentTime);
+      syncAudioPlayback(state.currentTime, true);
+      renderCurrentFrame(state.currentTime, false);
       requestAnimationFrame(step);
     };
     requestAnimationFrame(step);
   });
+
   stopPlayback(false); recorder.stop(); await donePromise;
   overlay.classList.add('hidden'); state.isRendering = false;
   if (!state.cancelRenderFlag && chunks.length) {
     const outBlob = new Blob(chunks, { type: chosenMime });
     const titleSlug = ($('flowTitle').value || 'FINAL_VIDEO').replace(/[^a-z0-9_-]/gi, '_');
     downloadBlob(outBlob, `${titleSlug}_FINAL.${ext}`);
-    showToast(`Final video exported (${fmtSize(outBlob.size)})!`);
-  } else { showToast('Render canceled.'); }
+    showToast(`Exported complete video (${fmtSize(outBlob.size)})!`);
+  } else {
+    showToast('Export canceled.');
+  }
 }
 
 function exportFFmpegScript() {
-  if (!state.videoTrack.length) return showToast('Drop a ZIP or clips first.');
+  if (!state.videoTrack.length) return showToast('Import a ZIP or clips first.');
   const lines = ['#!/usr/bin/env bash', '# FlowCut Studio — Lossless FFmpeg Assembly & -14 LUFS Master Script', 'set -euo pipefail', '', 'cat > concat_list.txt << "EOF"'];
   state.videoTrack.forEach((c) => lines.push(`file '${c.name.replace(/'/g, "'\\''")}'`));
   lines.push('EOF', '');
@@ -719,17 +961,18 @@ function exportFFmpegScript() {
     lines.push('ffmpeg -y -i stitched_graded.mp4 -af "loudnorm=I=-14:TP=-1.5:LRA=11" -c:v copy -c:a aac -b:a 192k FINAL_MASTER.mp4');
   }
   downloadBlob(new Blob([lines.join('\n')], { type: 'text/x-shellscript' }), 'master_render.sh');
-  showToast('Downloaded FFmpeg master_render.sh script!');
+  showToast('Downloaded FFmpeg master_render.sh script.');
 }
 
 function grabCurrentFramePng(label = 'flow_frame') {
   canvas.toBlob((blob) => {
     if (!blob) return showToast('Canvas is empty.');
     downloadBlob(blob, `${label}_${Math.round(state.currentTime * 100)}.png`);
-    showToast('Saved PNG frame for Google Flow Frames-to-Video!');
+    showToast('Saved PNG frame for Google Flow.');
   }, 'image/png');
 }
 
+/* ==================== GOOGLE FLOW STUDIO CONSOLE ==================== */
 function compileFlowPrompt() {
   const cam = $('flowCameraPreset').value, anchor = $('flowAnchor').value.trim(), theme = $('flowTheme').value.trim();
   const size = $('shotSize').value, move = $('shotCamera').value, action = $('shotAction').value.trim();
@@ -769,7 +1012,7 @@ function updateFlowCredits() {
 function renderFlowShotList() {
   const list = $('flowShotList');
   if (!state.flowShots.length) {
-    list.innerHTML = '<div class="empty-state">No shots added yet. Configure a shot above and click "+ Add to Shot List".</div>';
+    list.innerHTML = '<div class="empty-state">No shots added yet. Configure a shot above and click "Add Shot".</div>';
     updateFlowCredits(); return;
   }
   list.innerHTML = '';
@@ -779,11 +1022,11 @@ function renderFlowShotList() {
     card.innerHTML = `
       <div class="shot-card-top">
         <span class="shot-card-title">SHOT ${String(i + 1).padStart(2, '0')} · ${shot.size} · ${shot.duration}s · ${shot.mode}</span>
-        <div class="timeline-actions"><button class="btn btn-secondary btn-xs" data-copy="1">Copy</button><button class="btn btn-danger btn-xs" data-del="1">×</button></div>
+        <div class="timeline-actions"><button class="btn btn-secondary btn-xs" data-copy="1">Copy</button><button class="btn btn-danger btn-xs" data-del="1">${SVG_X}</button></div>
       </div>
       <div class="shot-card-prompt">${escapeHtml(shot.prompt)}</div>
     `;
-    card.querySelector('[data-copy]').addEventListener('click', () => { navigator.clipboard.writeText(shot.prompt); showToast(`Copied Shot ${i + 1}!`); });
+    card.querySelector('[data-copy]').addEventListener('click', () => { navigator.clipboard.writeText(shot.prompt); showToast(`Copied Shot ${i + 1}.`); });
     card.querySelector('[data-del]').addEventListener('click', () => { state.flowShots.splice(i, 1); renderFlowShotList(); });
     list.appendChild(card);
   });
@@ -792,7 +1035,7 @@ function renderFlowShotList() {
 
 async function aiPolishShotPrompt() {
   const key = $('geminiApiKey').value.trim();
-  if (!key) return showToast('Enter your Gemini API key first (stored locally in your browser).');
+  if (!key) return showToast('Enter your Gemini API key first.');
   localStorage.setItem('flowcut_gemini_key', key);
   showToast('Polishing prompt with Gemini…');
   try {
@@ -802,14 +1045,16 @@ async function aiPolishShotPrompt() {
     });
     const data = await res.json();
     const out = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-    if (out) { $('compiledPrompt').value = out; showToast('Prompt polished with Gemini!'); }
-    else showToast('Gemini returned an empty response. Check API key.');
+    if (out) { $('compiledPrompt').value = out; showToast('Prompt polished.'); }
+    else showToast('Gemini returned an empty response.');
   } catch (err) { showToast(`Gemini error: ${err.message}`); }
 }
 
+/* ==================== INIT & EVENTS ==================== */
 function init() {
   const savedKey = localStorage.getItem('flowcut_gemini_key');
   if (savedKey) $('geminiApiKey').value = savedKey;
+
   document.querySelectorAll('.tab-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       document.querySelectorAll('.tab-btn').forEach((b) => b.classList.remove('active'));
@@ -818,6 +1063,7 @@ function init() {
       $('tab-flow').classList.toggle('hidden', btn.dataset.tab !== 'flow');
     });
   });
+
   document.querySelectorAll('.subtab').forEach((btn) => {
     btn.addEventListener('click', () => {
       document.querySelectorAll('.subtab').forEach((b) => b.classList.remove('active'));
@@ -825,43 +1071,87 @@ function init() {
       ['clip', 'grade', 'text'].forEach((k) => $(`subtab-${k}`).classList.toggle('hidden', k !== btn.dataset.subtab));
     });
   });
+
   const dz = $('dropzone'), fi = $('fileInput');
   $('btnBrowseFiles').addEventListener('click', (e) => { e.stopPropagation(); fi.click(); });
+  $('btnStageImport').addEventListener('click', (e) => { e.stopPropagation(); fi.click(); });
   dz.addEventListener('click', () => fi.click());
   dz.addEventListener('dragover', (e) => { e.preventDefault(); dz.classList.add('dragover'); });
   dz.addEventListener('dragleave', () => dz.classList.remove('dragover'));
   dz.addEventListener('drop', (e) => { e.preventDefault(); dz.classList.remove('dragover'); if (e.dataTransfer.files.length) handleFiles(e.dataTransfer.files); });
   fi.addEventListener('change', (e) => { if (e.target.files.length) handleFiles(e.target.files); fi.value = ''; });
+
+  // Also allow dropping ZIP directly onto the cinema monitor!
+  const stage = $('canvasStage');
+  stage.addEventListener('dragover', (e) => e.preventDefault());
+  stage.addEventListener('drop', (e) => { e.preventDefault(); if (e.dataTransfer.files.length) handleFiles(e.dataTransfer.files); });
+  canvas.addEventListener('click', () => {
+    if (state.videoTrack.length) state.isPlaying ? stopPlayback(false) : startPlayback();
+  });
+
   document.querySelectorAll('#mediaFilters .pill').forEach((pill) => {
     pill.addEventListener('click', () => {
       document.querySelectorAll('#mediaFilters .pill').forEach((p) => p.classList.remove('active'));
       pill.classList.add('active'); state.filter = pill.dataset.filter; renderMediaBin();
     });
   });
+
   $('btnAutoBuild').addEventListener('click', () => autoBuildTimeline(true));
   $('btnSplitZip').addEventListener('click', splitIntoSmallZips);
   $('btnClearTimeline').addEventListener('click', () => {
     stopPlayback(true); state.videoTrack = []; state.audioTrack = []; state.textTrack = [];
     state.selectedVideoId = null; state.selectedAudioId = null;
-    renderTimeline(); renderInspector(); renderTextOverlayList(); drawFrameAt(0);
+    disposeUnusedVideos(); hasValidLastFrame = false; updateIdleOverlay();
+    renderTimeline(); renderInspector(); renderTextOverlayList(); renderCurrentFrame(0, false);
   });
+
+  // Apple Media Player HUD controls
   $('aspectSelect').addEventListener('change', (e) => setCanvasAspect(e.target.value));
   $('btnPlayPause').addEventListener('click', () => (state.isPlaying ? stopPlayback(false) : startPlayback()));
-  $('btnStop').addEventListener('click', () => stopPlayback(true));
-  $('btnJumpStart').addEventListener('click', () => { state.currentTime = 0; drawFrameAt(0); });
-  $('timelineScrubber').addEventListener('input', (e) => {
-    state.currentTime = (Number(e.target.value) / 1000) * getTotalDuration(); drawFrameAt(state.currentTime);
+  $('btnPrevClip').addEventListener('click', () => jumpClip(-1));
+  $('btnNextClip').addEventListener('click', () => jumpClip(1));
+  $('btnSkipBack').addEventListener('click', () => seekTo(state.currentTime - 5));
+  $('btnSkipFwd').addEventListener('click', () => seekTo(state.currentTime + 5));
+  $('btnLoop').addEventListener('click', () => {
+    state.isLooping = !state.isLooping;
+    $('btnLoop').classList.toggle('active', state.isLooping);
+    showToast(state.isLooping ? 'Loop enabled' : 'Loop disabled');
   });
-  $('masterVolume').addEventListener('input', (e) => { state.masterVolume = Number(e.target.value); });
+  $('btnMute').addEventListener('click', () => {
+    state.isMuted = !state.isMuted;
+    $('iconVolOn').classList.toggle('hidden', state.isMuted);
+    $('iconVolOff').classList.toggle('hidden', !state.isMuted);
+  });
+  $('masterVolume').addEventListener('input', (e) => {
+    state.masterVolume = Number(e.target.value);
+    if (state.masterVolume > 0 && state.isMuted) {
+      state.isMuted = false;
+      $('iconVolOn').classList.remove('hidden');
+      $('iconVolOff').classList.add('hidden');
+    }
+  });
+  $('btnFullscreen').addEventListener('click', () => {
+    const el = $('monitorContainer');
+    if (!document.fullscreenElement) el.requestFullscreen?.().catch(() => {});
+    else document.exitFullscreen?.();
+  });
+  $('timelineScrubber').addEventListener('input', (e) => {
+    seekTo((Number(e.target.value) / 1000) * getTotalDuration());
+  });
+
   $('btnGrabFrame').addEventListener('click', () => grabCurrentFramePng('flow_frame'));
   $('btnRenderFinal').addEventListener('click', renderFinalVideo);
   $('btnCancelRender').addEventListener('click', () => { state.cancelRenderFlag = true; });
   $('btnExportFFmpeg').addEventListener('click', exportFFmpegScript);
+
   window.addEventListener('keydown', (e) => {
-    if (e.code === 'Space' && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) {
-      e.preventDefault(); state.isPlaying ? stopPlayback(false) : startPlayback();
-    }
+    if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) return;
+    if (e.code === 'Space') { e.preventDefault(); state.isPlaying ? stopPlayback(false) : startPlayback(); }
+    if (e.code === 'ArrowLeft') { e.preventDefault(); seekTo(state.currentTime - 5); }
+    if (e.code === 'ArrowRight') { e.preventDefault(); seekTo(state.currentTime + 5); }
   });
+
+  // Inspector bindings
   const updateSelectedVideo = () => {
     const c = state.videoTrack.find((x) => x.id === state.selectedVideoId);
     if (!c) return;
@@ -870,24 +1160,22 @@ function init() {
     c.speed = Number($('inspSpeed').value) || 1; c.fit = $('inspFit').value;
     c.volume = Number($('inspVolume').value); $('inspVolLabel').textContent = `${Math.round(c.volume * 100)}%`;
     c.transition = $('inspTransition').value;
-    renderTimeline(); drawFrameAt(state.currentTime);
+    renderTimeline(); renderCurrentFrame(state.currentTime, false);
   };
   ['inspTrimIn', 'inspTrimOut', 'inspSpeed', 'inspFit', 'inspVolume', 'inspTransition'].forEach((id) => $(id).addEventListener('input', updateSelectedVideo));
   $('btnDeleteSelectedClip').addEventListener('click', () => {
     state.videoTrack = state.videoTrack.filter((c) => c.id !== state.selectedVideoId);
-    state.selectedVideoId = null; renderTimeline(); renderInspector(); drawFrameAt(state.currentTime);
+    state.selectedVideoId = null; disposeUnusedVideos(); updateIdleOverlay();
+    renderTimeline(); renderInspector(); renderCurrentFrame(state.currentTime, false);
   });
   $('btnGrabClipLastFrame').addEventListener('click', () => {
-    let cursor = 0;
-    for (const c of state.videoTrack) {
-      const dur = getClipEffectiveDuration(c);
-      if (c.id === state.selectedVideoId) {
-        state.currentTime = cursor + Math.max(0, dur - 0.08); drawFrameAt(state.currentTime);
-        setTimeout(() => grabCurrentFramePng('flow_last_frame'), 250); return;
-      }
-      cursor += dur;
-    }
+    const idx = state.videoTrack.findIndex((c) => c.id === state.selectedVideoId);
+    if (idx < 0) return;
+    const dur = getClipEffectiveDuration(state.videoTrack[idx]);
+    seekTo(getClipStartTime(idx) + Math.max(0, dur - 0.08));
+    setTimeout(() => grabCurrentFramePng('flow_last_frame'), 250);
   });
+
   const updateSelectedAudio = () => {
     const tr = state.audioTrack.find((x) => x.id === state.selectedAudioId);
     if (!tr) return;
@@ -898,19 +1186,21 @@ function init() {
   ['inspAudioOffset', 'inspAudioVol', 'inspAudioDuck'].forEach((id) => $(id).addEventListener('input', updateSelectedAudio));
   $('btnDeleteSelectedAudio').addEventListener('click', () => {
     state.audioTrack = state.audioTrack.filter((a) => a.id !== state.selectedAudioId);
-    state.selectedAudioId = null; renderTimeline(); renderInspector();
+    state.selectedAudioId = null; updateIdleOverlay(); renderTimeline(); renderInspector();
   });
+
   const syncGradeUI = () => {
     $('gradeBrightness').value = state.grade.brightness; $('valBrightness').textContent = `${state.grade.brightness}%`;
     $('gradeContrast').value = state.grade.contrast; $('valContrast').textContent = `${state.grade.contrast}%`;
     $('gradeSaturation').value = state.grade.saturation; $('valSaturation').textContent = `${state.grade.saturation}%`;
     $('gradeVignette').value = state.grade.vignette; $('valVignette').textContent = `${state.grade.vignette}%`;
     $('gradeGrain').value = state.grade.grain; $('valGrain').textContent = `${state.grade.grain}%`;
-    drawFrameAt(state.currentTime);
+    renderCurrentFrame(state.currentTime, false);
   };
   $('gradePreset').addEventListener('change', (e) => { state.grade = { preset: e.target.value, ...(GRADE_PRESETS[e.target.value] || GRADE_PRESETS.neutral) }; syncGradeUI(); });
   ['Brightness', 'Contrast', 'Saturation', 'Vignette', 'Grain'].forEach((k) => $(`grade${k}`).addEventListener('input', (e) => { state.grade[k.toLowerCase()] = Number(e.target.value); syncGradeUI(); }));
   $('btnResetGrade').addEventListener('click', () => { $('gradePreset').value = 'neutral'; state.grade = { preset: 'neutral', ...GRADE_PRESETS.neutral }; syncGradeUI(); });
+
   $('btnAddTitle').addEventListener('click', () => {
     document.querySelector('[data-subtab="text"]').click();
     $('textInputStart').value = Number(state.currentTime.toFixed(1));
@@ -924,15 +1214,16 @@ function init() {
       id: uid(), content, start: Number($('textInputStart').value) || 0, end: Number($('textInputEnd').value) || 4,
       pos: $('textInputPos').value, size: Number($('textInputSize').value) || 42, color: $('textInputColor').value, bg: $('textInputBg').checked,
     });
-    $('textInputContent').value = ''; renderTimeline(); renderTextOverlayList(); drawFrameAt(state.currentTime);
+    $('textInputContent').value = ''; renderTimeline(); renderTextOverlayList(); renderCurrentFrame(state.currentTime, false);
   });
+
   ['flowTitle', 'flowModel', 'flowCameraPreset', 'flowHandles', 'flowAnchor', 'flowTheme', 'shotSize', 'shotDuration', 'shotMode', 'shotCamera', 'shotAction', 'shotDialogue', 'shotSfx']
     .forEach((id) => $(id).addEventListener('input', compileFlowPrompt));
-  $('btnCopyPrompt').addEventListener('click', () => { navigator.clipboard.writeText($('compiledPrompt').value); showToast('Copied Google Flow prompt!'); });
+  $('btnCopyPrompt').addEventListener('click', () => { navigator.clipboard.writeText($('compiledPrompt').value); showToast('Copied Google Flow prompt.'); });
   $('btnAiPolishPrompt').addEventListener('click', aiPolishShotPrompt);
   $('btnAddShotToList').addEventListener('click', () => {
     state.flowShots.push({ id: uid(), size: $('shotSize').value, duration: Number($('shotDuration').value), mode: $('shotMode').value, prompt: $('compiledPrompt').value });
-    renderFlowShotList(); showToast(`Added Shot ${state.flowShots.length} to pack!`);
+    renderFlowShotList(); showToast(`Added Shot ${state.flowShots.length}.`);
   });
   $('btnExportFlowJson').addEventListener('click', () => {
     const payload = { title: $('flowTitle').value, model: $('flowModel').value, cameraPreset: $('flowCameraPreset').value, handles: $('flowHandles').value, anchor: $('flowAnchor').value, theme: $('flowTheme').value, shots: state.flowShots };
@@ -950,9 +1241,10 @@ function init() {
       if (data.anchor) $('flowAnchor').value = data.anchor;
       if (data.theme) $('flowTheme').value = data.theme;
       if (Array.isArray(data.shots)) state.flowShots = data.shots;
-      compileFlowPrompt(); renderFlowShotList(); showToast('Imported Google Flow project JSON!');
+      compileFlowPrompt(); renderFlowShotList(); showToast('Imported Google Flow project JSON.');
     } catch { showToast('Invalid JSON file.'); }
   });
-  compileFlowPrompt(); renderFlowShotList(); drawFrameAt(0);
+
+  compileFlowPrompt(); renderFlowShotList(); renderCurrentFrame(0, false);
 }
 init();
