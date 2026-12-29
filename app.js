@@ -1,4 +1,4 @@
-/* FlowCut Studio — Client-Side ZIP Extractor, Multi-Track Video Editor & Google Flow Console */
+/* FlowCut Studio — Client-Side ZIP Extractor, Auto-Play Multi-Track Video Editor & Google Flow Console */
 const state = {
   media: [],
   filter: 'all',
@@ -35,11 +35,21 @@ const GRADE_PRESETS = {
 
 const BANNED_FLOW_WORDS = ['cinematic', 'epic', 'movie-quality', 'stunning', 'perfect', '4k', 'hd', 'premium-feel', 'photorealistic'];
 
-const videoElA = document.createElement('video');
+let videoElA = document.createElement('video');
 videoElA.playsInline = true;
+videoElA.preload = 'auto';
 videoElA.crossOrigin = 'anonymous';
+
+let videoElNext = document.createElement('video');
+videoElNext.playsInline = true;
+videoElNext.preload = 'auto';
+videoElNext.muted = true;
+videoElNext.crossOrigin = 'anonymous';
+
 const imgCache = new Map();
 const audioElements = new Map();
+let sharedAudioCtx = null;
+let sharedAudioDest = null;
 let rafId = null;
 let lastTick = 0;
 
@@ -65,7 +75,7 @@ function showToast(msg) {
   el.textContent = msg;
   el.classList.add('show');
   clearTimeout(showToast._t);
-  showToast._t = setTimeout(() => el.classList.remove('show'), 2800);
+  showToast._t = setTimeout(() => el.classList.remove('show'), 3200);
 }
 function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -127,20 +137,28 @@ async function probeMediaMeta(type, url) {
 }
 
 async function handleFiles(fileList) {
+  stopPlayback(true);
+  let extractedAny = false;
   for (const file of Array.from(fileList)) {
     if (file.name.toLowerCase().endsWith('.zip')) {
-      await extractZipFile(file);
+      const count = await extractZipFile(file);
+      if (count > 0) extractedAny = true;
     } else {
       await ingestSingleBlob(file.name, file);
+      extractedAny = true;
     }
   }
   state.media.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
   renderMediaBin();
   updateStats();
+  // Automatically assemble the entire video and start seamless autoplay immediately!
+  if (extractedAny && state.media.some((m) => m.type === 'video' || m.type === 'image' || m.type === 'audio')) {
+    autoBuildTimeline(true);
+  }
 }
 
 async function extractZipFile(zipFile) {
-  if (typeof JSZip === 'undefined') return showToast('JSZip library failed to load.');
+  if (typeof JSZip === 'undefined') { showToast('JSZip library failed to load.'); return 0; }
   const wrap = $('zipProgressWrap'), fill = $('zipProgressFill'), pct = $('zipProgressPct'), txt = $('zipProgressText');
   wrap.classList.remove('hidden');
   txt.textContent = `Reading ${zipFile.name} (${fmtSize(zipFile.size)})…`;
@@ -164,12 +182,13 @@ async function extractZipFile(zipFile) {
       const p = Math.round((done / Math.max(entries.length, 1)) * 100);
       fill.style.width = `${p}%`; pct.textContent = `${p}%`;
     }
-    showToast(`Extracted ${entries.length} files from ${zipFile.name}!`);
+    return entries.length;
   } catch (err) {
     console.error(err);
     showToast(`ZIP extraction failed: ${err.message}`);
+    return 0;
   } finally {
-    setTimeout(() => wrap.classList.add('hidden'), 1200);
+    setTimeout(() => wrap.classList.add('hidden'), 1000);
   }
 }
 
@@ -223,8 +242,8 @@ function renderMediaBin() {
       </div>
       <div class="media-meta">${fmtSize(item.size)}${durStr}</div>
       <div class="media-item-actions">
-        ${item.type === 'video' || item.type === 'image' ? '<button class="btn btn-primary btn-xs" data-act="addV">+ Video Track</button>' : ''}
-        ${item.type === 'audio' ? '<button class="btn btn-accent btn-xs" data-act="addA">+ Audio Track</button>' : ''}
+        ${item.type === 'video' || item.type === 'image' ? '<button class="btn btn-primary btn-xs" data-act="addV">+ Video</button>' : ''}
+        ${item.type === 'audio' ? '<button class="btn btn-accent btn-xs" data-act="addA">+ Audio</button>' : ''}
         <button class="btn btn-ghost btn-xs" data-act="dl">Download</button>
       </div>
     `;
@@ -235,38 +254,59 @@ function renderMediaBin() {
   }
 }
 
-function addMediaToVideoTrack(media) {
+function addMediaToVideoTrack(media, silent = false) {
   const clip = {
     id: uid(), mediaId: media.id, name: media.name, type: media.type,
     trimIn: 0, trimOut: Number((media.duration || 4).toFixed(2)),
     speed: 1, volume: 1, transition: 'cut', fit: 'cover',
   };
   state.videoTrack.push(clip);
-  state.selectedVideoId = clip.id;
-  state.selectedAudioId = null;
-  renderTimeline(); renderInspector(); drawFrameAt(state.currentTime);
+  if (!silent) {
+    state.selectedVideoId = clip.id;
+    state.selectedAudioId = null;
+    renderTimeline(); renderInspector(); drawFrameAt(state.currentTime);
+  }
 }
 
-function addMediaToAudioTrack(media) {
-  const track = { id: uid(), mediaId: media.id, name: media.name, offset: 0, volume: 0.8, duck: true, duration: media.duration || 10 };
+function addMediaToAudioTrack(media, silent = false) {
+  const track = { id: uid(), mediaId: media.id, name: media.name, offset: 0, volume: 0.85, duck: true, duration: media.duration || 10 };
   state.audioTrack.push(track);
-  state.selectedAudioId = track.id;
-  state.selectedVideoId = null;
-  renderTimeline(); renderInspector();
+  if (!silent) {
+    state.selectedAudioId = track.id;
+    state.selectedVideoId = null;
+    renderTimeline(); renderInspector();
+  }
 }
 
-function autoBuildTimeline() {
+function autoBuildTimeline(shouldAutoplay = false) {
   const videos = state.media.filter((m) => m.type === 'video');
   const images = state.media.filter((m) => m.type === 'image');
   const audios = state.media.filter((m) => m.type === 'audio');
-  if (!videos.length && !images.length) return showToast('No video or image clips found.');
-  state.videoTrack = []; state.audioTrack = [];
+  if (!videos.length && !images.length && !audios.length) return showToast('No playable media found.');
+  stopPlayback(true);
+  state.videoTrack = [];
+  state.audioTrack = [];
   const visuals = videos.length ? videos : images;
-  for (const v of visuals) addMediaToVideoTrack(v);
-  for (const a of audios) addMediaToAudioTrack(a);
+  for (const v of visuals) addMediaToVideoTrack(v, true);
+  for (const a of audios) addMediaToAudioTrack(a, true);
+  // Auto-match aspect ratio to first video if portrait
+  if (visuals.length && visuals[0].height > visuals[0].width && !state.aspect.startsWith('9:16')) {
+    $('aspectSelect').value = '9:16';
+    setCanvasAspect('9:16');
+  }
+  state.selectedVideoId = state.videoTrack[0]?.id || null;
   state.currentTime = 0;
-  renderTimeline(); renderInspector(); drawFrameAt(0);
-  showToast(`Loaded ${visuals.length} visual clip(s) & ${audios.length} audio track(s) in order!`);
+  activeVideoMediaId = null;
+  preloadedMediaId = null;
+  renderTimeline();
+  renderInspector();
+  drawFrameAt(0);
+  if (shouldAutoplay) {
+    showToast(`Auto-assembled ${visuals.length} clip(s) & ${audios.length} audio track(s) — playing whole video!`);
+    startPlayback();
+  } else {
+    showToast(`Loaded ${visuals.length} visual clip(s) & ${audios.length} audio track(s) in order!`);
+  }
 }
 
 function getClipEffectiveDuration(clip) { return Math.max(0.1, (clip.trimOut - clip.trimIn) / (clip.speed || 1)); }
@@ -292,7 +332,7 @@ function getVideoClipAtTime(t) {
 function renderTimeline() {
   const vLane = $('videoTrackLane'), aLane = $('audioTrackLane'), tLane = $('textTrackLane');
   if (!state.videoTrack.length) {
-    vLane.innerHTML = '<div class="track-placeholder">Click "+ Video Track" or "⚡ Auto-Build Timeline"</div>';
+    vLane.innerHTML = '<div class="track-placeholder">Drop a ZIP or clips — your full video auto-builds &amp; plays immediately</div>';
   } else {
     vLane.innerHTML = '';
     state.videoTrack.forEach((clip, idx) => {
@@ -335,7 +375,7 @@ function renderTimeline() {
     });
   }
   if (!state.audioTrack.length) {
-    aLane.innerHTML = '<div class="track-placeholder">Optional background score or voiceover track</div>';
+    aLane.innerHTML = '<div class="track-placeholder">Extracted music or voiceover tracks appear here automatically</div>';
   } else {
     aLane.innerHTML = '';
     state.audioTrack.forEach((tr, idx) => {
@@ -463,14 +503,14 @@ function drawPostEffects(t) {
     if (t >= tx.start && t <= tx.end) {
       ctx.save();
       const fontSize = Math.round(tx.size * (cw / 1280));
-      ctx.font = `700 ${fontSize}px Inter, sans-serif`;
+      ctx.font = `700 ${fontSize}px -apple-system, BlinkMacSystemFont, Inter, sans-serif`;
       ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
       const y = tx.pos === 'top' ? ch * 0.12 : tx.pos === 'center' ? ch * 0.5 : ch * 0.87;
       const m = ctx.measureText(tx.content);
       if (tx.bg) {
-        ctx.fillStyle = 'rgba(10, 12, 16, 0.78)';
+        ctx.fillStyle = 'rgba(10, 12, 18, 0.72)';
         const bw = m.width + fontSize * 1.1, bh = fontSize * 1.7;
-        ctx.beginPath(); ctx.roundRect(cw / 2 - bw / 2, y - bh / 2, bw, bh, 10); ctx.fill();
+        ctx.beginPath(); ctx.roundRect(cw / 2 - bw / 2, y - bh / 2, bw, bh, 14); ctx.fill();
       }
       ctx.fillStyle = tx.color; ctx.fillText(tx.content, cw / 2, y);
       ctx.restore();
@@ -479,10 +519,25 @@ function drawPostEffects(t) {
 }
 
 let activeVideoMediaId = null;
+let preloadedMediaId = null;
+
+function preloadNextVideoClip(currentIndex) {
+  const nextClip = state.videoTrack[currentIndex + 1];
+  if (!nextClip || nextClip.type !== 'video') return;
+  if (preloadedMediaId === nextClip.mediaId) return;
+  const nextMedia = state.media.find((m) => m.id === nextClip.mediaId);
+  if (!nextMedia) return;
+  preloadedMediaId = nextMedia.id;
+  videoElNext.src = nextMedia.url;
+  videoElNext.currentTime = nextClip.trimIn || 0;
+  videoElNext.load();
+}
+
 async function drawFrameAt(t) {
   ctx.fillStyle = '#000'; ctx.fillRect(0, 0, canvas.width, canvas.height);
   const hit = getVideoClipAtTime(t);
   if (hit) {
+    preloadNextVideoClip(hit.index);
     const media = state.media.find((m) => m.id === hit.clip.mediaId);
     if (media) {
       let alpha = 1;
@@ -496,7 +551,15 @@ async function drawFrameAt(t) {
         if (img) drawMediaToCanvas(img, img.naturalWidth, img.naturalHeight, hit.clip.fit, alpha);
       } else if (media.type === 'video') {
         if (activeVideoMediaId !== media.id) {
-          activeVideoMediaId = media.id; videoElA.src = media.url; videoElA.load();
+          activeVideoMediaId = media.id;
+          videoElA.src = media.url;
+          videoElA.currentTime = Math.min(hit.sourceTime, Math.max(0, (media.duration || 1) - 0.05));
+          if (state.isPlaying) {
+            videoElA.play().catch(() => {
+              videoElA.muted = true;
+              videoElA.play().catch(() => {});
+            });
+          }
         }
         videoElA.playbackRate = hit.clip.speed || 1;
         videoElA.volume = Math.min(1, hit.clip.volume * state.masterVolume);
@@ -508,7 +571,12 @@ async function drawFrameAt(t) {
           if (Math.abs(videoElA.currentTime - hit.sourceTime) > 0.35) {
             videoElA.currentTime = Math.min(hit.sourceTime, Math.max(0, (media.duration || 1) - 0.05));
           }
-          if (videoElA.paused) videoElA.play().catch(() => {});
+          if (videoElA.paused) {
+            videoElA.play().catch(() => {
+              videoElA.muted = true;
+              videoElA.play().catch(() => {});
+            });
+          }
         }
         if (videoElA.readyState >= 2) {
           drawMediaToCanvas(videoElA, videoElA.videoWidth || 1280, videoElA.videoHeight || 720, hit.clip.fit, alpha);
@@ -539,8 +607,9 @@ function syncAudioPlayback(t, playing) {
 }
 
 function startPlayback() {
-  if (!state.videoTrack.length && !state.audioTrack.length) return showToast('Add clips to the timeline first.');
+  if (!state.videoTrack.length && !state.audioTrack.length) return showToast('Drop a ZIP or clips to play.');
   if (state.currentTime >= getTotalDuration() - 0.05) state.currentTime = 0;
+  videoElA.muted = false;
   state.isPlaying = true; $('btnPlayPause').textContent = '⏸'; lastTick = performance.now();
   const loop = (now) => {
     if (!state.isPlaying) return;
@@ -563,18 +632,17 @@ function stopPlayback(reset = false) {
   if (reset) { state.currentTime = 0; drawFrameAt(0); }
 }
 
-async function renderFinalVideo() {
-  const total = getTotalDuration();
-  if (total <= 0) return showToast('Add at least one clip before rendering.');
-  stopPlayback(true);
-  state.isRendering = true; state.cancelRenderFlag = false;
-  const overlay = $('renderOverlay'), fill = $('renderProgressFill'), pct = $('renderPctText'), status = $('renderStatusText');
-  overlay.classList.remove('hidden');
-  const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-  const dest = audioCtx.createMediaStreamDestination();
+function ensureAudioMixGraph() {
+  if (!sharedAudioCtx) {
+    sharedAudioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    sharedAudioDest = sharedAudioCtx.createMediaStreamDestination();
+  }
   try {
-    if (!videoElA._mediaSourceNode) videoElA._mediaSourceNode = audioCtx.createMediaElementSource(videoElA);
-    videoElA._mediaSourceNode.connect(dest); videoElA._mediaSourceNode.connect(audioCtx.destination);
+    if (!videoElA._mediaSourceNode) {
+      videoElA._mediaSourceNode = sharedAudioCtx.createMediaElementSource(videoElA);
+      videoElA._mediaSourceNode.connect(sharedAudioDest);
+      videoElA._mediaSourceNode.connect(sharedAudioCtx.destination);
+    }
   } catch (e) { console.warn('Video audio routing fallback:', e); }
   for (const tr of state.audioTrack) {
     const media = state.media.find((m) => m.id === tr.mediaId);
@@ -582,12 +650,26 @@ async function renderFinalVideo() {
     let el = audioElements.get(tr.id);
     if (!el) { el = new Audio(media.url); el.crossOrigin = 'anonymous'; audioElements.set(tr.id, el); }
     try {
-      if (!el._mediaSourceNode) el._mediaSourceNode = audioCtx.createMediaElementSource(el);
-      el._mediaSourceNode.connect(dest); el._mediaSourceNode.connect(audioCtx.destination);
+      if (!el._mediaSourceNode) {
+        el._mediaSourceNode = sharedAudioCtx.createMediaElementSource(el);
+        el._mediaSourceNode.connect(sharedAudioDest);
+        el._mediaSourceNode.connect(sharedAudioCtx.destination);
+      }
     } catch (e) { console.warn('Audio track routing fallback:', e); }
   }
+}
+
+async function renderFinalVideo() {
+  const total = getTotalDuration();
+  if (total <= 0) return showToast('Drop a ZIP or clips before rendering.');
+  stopPlayback(true);
+  state.isRendering = true; state.cancelRenderFlag = false;
+  const overlay = $('renderOverlay'), fill = $('renderProgressFill'), pct = $('renderPctText'), status = $('renderStatusText');
+  overlay.classList.remove('hidden');
+  ensureAudioMixGraph();
+  if (sharedAudioCtx.state === 'suspended') await sharedAudioCtx.resume();
   const canvasStream = canvas.captureStream(30);
-  const combinedStream = new MediaStream([...canvasStream.getVideoTracks(), ...dest.stream.getAudioTracks()]);
+  const combinedStream = new MediaStream([...canvasStream.getVideoTracks(), ...sharedAudioDest.stream.getAudioTracks()]);
   const mimeCandidates = ['video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'];
   const chosenMime = mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) || 'video/webm';
   const ext = chosenMime.includes('mp4') ? 'mp4' : 'webm';
@@ -596,8 +678,8 @@ async function renderFinalVideo() {
   const recorder = new MediaRecorder(combinedStream, { mimeType: chosenMime, videoBitsPerSecond: 6_500_000 });
   recorder.ondataavailable = (e) => { if (e.data && e.data.size > 0) chunks.push(e.data); };
   const donePromise = new Promise((resolve) => { recorder.onstop = () => resolve(); });
-  if (audioCtx.state === 'suspended') await audioCtx.resume();
   recorder.start(250);
+  videoElA.muted = false;
   state.currentTime = 0; state.isPlaying = true;
   let prev = performance.now();
   await new Promise((resolve) => {
@@ -624,7 +706,7 @@ async function renderFinalVideo() {
 }
 
 function exportFFmpegScript() {
-  if (!state.videoTrack.length) return showToast('Add clips to the timeline first.');
+  if (!state.videoTrack.length) return showToast('Drop a ZIP or clips first.');
   const lines = ['#!/usr/bin/env bash', '# FlowCut Studio — Lossless FFmpeg Assembly & -14 LUFS Master Script', 'set -euo pipefail', '', 'cat > concat_list.txt << "EOF"'];
   state.videoTrack.forEach((c) => lines.push(`file '${c.name.replace(/'/g, "'\\''")}'`));
   lines.push('EOF', '');
@@ -756,7 +838,7 @@ function init() {
       pill.classList.add('active'); state.filter = pill.dataset.filter; renderMediaBin();
     });
   });
-  $('btnAutoBuild').addEventListener('click', autoBuildTimeline);
+  $('btnAutoBuild').addEventListener('click', () => autoBuildTimeline(true));
   $('btnSplitZip').addEventListener('click', splitIntoSmallZips);
   $('btnClearTimeline').addEventListener('click', () => {
     stopPlayback(true); state.videoTrack = []; state.audioTrack = []; state.textTrack = [];
